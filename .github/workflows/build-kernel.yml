@@ -1,0 +1,75 @@
+name: Build & Verify SM8550 Sheng Kernel
+
+on:
+  push:
+    branches:
+      - sheng-7.3.6-mark
+  workflow_dispatch:
+
+jobs:
+  verify-wn8030-pr:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout fix/wn8030-event-wake
+        uses: actions/checkout@v4
+        with:
+          ref: fix/wn8030-event-wake
+          fetch-depth: 1
+
+      - name: Install cross-compile toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev \
+            device-tree-compiler dwarves python3 kmod cpio curl
+
+      - name: Fetch sheng sm8550.config
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/ianchb/debian-sheng/master/sm8550.config -o .config
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+      - name: Compile hid-nanosic-wn8030 (W=1) and DTB
+        run: |
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- prepare modules_prepare
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- W=1 drivers/hid/hid-nanosic-wn8030.o
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- qcom/sm8550-xiaomi-sheng.dtb
+
+  build-sheng-mark:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout sheng-7.3.6-mark
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install cross-compile toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev \
+            device-tree-compiler dwarves python3 kmod cpio curl
+
+      - name: Fetch sheng sm8550.config and enable PR11 drivers
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/ianchb/debian-sheng/master/sm8550.config -o .config
+          ./scripts/config --enable CONFIG_QCOM_SMP2P_SLEEPSTATE || true
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+      - name: Build Image, DTB, and modules
+        run: |
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image qcom/sm8550-xiaomi-sheng.dtb modules
+          mkdir -p out/modules
+          cp arch/arm64/boot/Image out/Image
+          cp arch/arm64/boot/dts/qcom/sm8550-xiaomi-sheng.dtb out/sm8550-xiaomi-sheng.dtb
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- INSTALL_MOD_PATH="$(pwd)/out/modules" INSTALL_MOD_STRIP=1 modules_install
+          KVER="$(make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease)"
+          echo "Built kernel release: $KVER"
+          tar -C out/modules -czf out/modules-"$KVER".tar.gz lib/modules
+          rm -rf out/modules
+
+      - name: Upload built kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheng-7.3.6-mark-kernel
+          path: out/*
+          retention-days: 14
